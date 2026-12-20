@@ -22,11 +22,23 @@ if(process.argv[2]==='--unit'){
   assert.throws(()=>run(script.replace('state.count<0','false')),/negative/);
   console.log(JSON.stringify({mode:'logic-only',cases:3,sha256}));
 }else{
-  const args=['--headless','--disable-gpu','--disable-background-networking',
-    '--no-first-run','--dump-dom',pathToFileURL(path).href];
-  const run=spawnSync('google-chrome',args,{encoding:'utf8',timeout:20000,killSignal:'SIGKILL'});
-  if(run.error)throw run.error;
-  assert.equal(run.status,0,'browser process failed');
-  assert(pass(run.stdout),'missing counter result');
-  console.log(JSON.stringify({mode:'headless-chrome',sha256,status:'passed'}));
+  const {tmpdir}=require('node:os');
+  const chrome=process.platform==='win32'?join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe'):
+    process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'google-chrome';
+  const start=Date.now();
+  for(let trial=1;trial<=10;trial++){
+    const dir=fs.mkdtempSync(join(tmpdir(),'counter-'));
+    try{
+      const args=['--headless','--disable-gpu','--disable-background-networking',
+        '--no-first-run','--user-data-dir='+dir,'--dump-dom',pathToFileURL(path).href];
+      const run=spawnSync(chrome,args,{encoding:'utf8',timeout:20000,killSignal:'SIGKILL'});
+      if(run.error)throw run.error;
+      assert.equal(run.status,0,'browser process failed at '+trial);
+      assert(pass(run.stdout),'missing counter result at '+trial);
+    }finally{
+      fs.rmSync(dir,{recursive:true,force:true,maxRetries:5});
+    }
+  }
+  console.log(JSON.stringify({mode:'headless-chrome',os:process.platform,sha256,
+    trials:10,elapsedMs:Date.now()-start,status:'passed'}));
 }
