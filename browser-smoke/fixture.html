@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Offline counter exercise</title>
+<h1>Counter exercise</h1>
+<div id="controls"></div>
+<output id="result">pending</output>
+<script>
+'use strict';
+function mount(saved) {
+  const box=document.getElementById('controls');
+  box.textContent='';
+  const b=document.createElement('button');
+  const label=document.createElement('span');
+  let state=JSON.parse(saved);
+  if(!Number.isSafeInteger(state.count)||state.count<0) throw Error('invalid count');
+  label.textContent=String(state.count);
+  b.textContent='Increase';
+  b.onclick=()=>{label.textContent=String(++state.count)};
+  box.appendChild(b);
+  box.appendChild(label);
+  return {button:b, label, save:()=>JSON.stringify(state)};
+}
+const first=mount('{"count":0}');
+if(first.label.textContent!=='0')throw Error('initial');
+first.button.click();
+const second=mount(first.save());
+if(second.label.textContent!=='1'||second.button===first.button)throw Error('restore');
+second.button.click();
+if(second.label.textContent!=='2')throw Error('increment');
+let rejected=false;
+try {mount('{"count":-1}')} catch(e) {rejected=e.message==='invalid count'}
+if(!rejected)throw Error('negative');
+document.getElementById('result').textContent='counter-pass';
+</script></html>
