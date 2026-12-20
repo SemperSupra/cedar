@@ -8,6 +8,7 @@ const assert=require('node:assert/strict');
 const path=join(__dirname,'fixture.html');
 const fixture=fs.readFileSync(path,'utf8');
 const sha256=createHash('sha256').update(fixture).digest('hex');
+assert.equal(sha256,'29a38df816a1ec53e1cb9bafe57cb254f03c7507979b5550fee00f8c09457d34','counter fixture bytes changed');
 const pass=html=>html.includes('<output id="result">counter-pass</output>');
 assert(!pass(fixture));
 if(process.argv[2]==='--unit'){
