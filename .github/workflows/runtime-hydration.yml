@@ -5,12 +5,17 @@ on:
     paths:
       - '.github/workflows/runtime-hydration.yml'
       - 'runtime-provision/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/runtime-hydration.yml'
+      - 'runtime-provision/**'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   hydrate:
-    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rdte/runtime-hydration-r20')
+    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rdte/runtime-hydration-r20' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'rdte/runtime-hydration-r20'))
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     permissions:
