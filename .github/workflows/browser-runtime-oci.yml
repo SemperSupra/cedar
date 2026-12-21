@@ -50,6 +50,7 @@ jobs:
             -f browser-runtime/oci/Dockerfile -t "$image" .
           docker image inspect "$image" --format 'local_config={{.Id}}' | tee -a "$root/build.txt"
           docker run --rm --network none "$image" inventory | tee "$root/inventory.txt"
+          docker run --rm --network none -e "CEDAR_PROFILE=$PROFILE" -e "CEDAR_REVISION=$GITHUB_SHA" "$image" sbom > "$root/inventory.spdx.json"
           printf 'IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
       - name: Pre-publication isolated qualification
         id: pre
