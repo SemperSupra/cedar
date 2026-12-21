@@ -5,14 +5,17 @@ on:
     paths:
       - '.github/workflows/runtime-hydration.yml'
       - 'runtime-provision/**'
+  workflow_dispatch:
 permissions:
   contents: read
-  packages: write
 jobs:
   hydrate:
-    if: github.event.repository.visibility == 'public'
+    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rdte/runtime-hydration-r20')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
