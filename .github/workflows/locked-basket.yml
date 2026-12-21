@@ -37,6 +37,17 @@ jobs:
               await p.locator('#reopen').click()
               assert.equal(await p.locator('#state').textContent(),'reopen')
               assert.equal(await p.locator('#count').textContent(),'1')
+              await p.locator('#preview').click()
+              assert.equal(await p.locator('#state').textContent(),'replayRejected')
+              for(const action of ['apply','reopen']){
+                const fresh=await b.newPage({offline:true})
+                await fresh.goto(pathToFileURL('sample.html').href)
+                if(action==='reopen') await fresh.locator('#snapshot').fill('bad')
+                await fresh.locator('#'+action).click()
+                assert.equal(await fresh.locator('#state').textContent(),'blocked')
+                assert.equal(await fresh.locator('#count').textContent(),'0')
+                await fresh.close()
+              }
               console.log(b.version(), 'basket restored')
             } finally {await b.close()}
           }
