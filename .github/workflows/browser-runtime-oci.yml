@@ -87,13 +87,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          local_ref="$IMAGE"
           if [[ "$RUNTIME" == podman ]]; then
+            # Podman 3.4 can normalize docker-archive tags. Verify and run the
+            # exact immutable local config ID instead of trusting the tag.
+            config=$(docker image inspect "$IMAGE" --format '{{.Id}}')
             docker save "$IMAGE" | podman load
-            podman image exists "$IMAGE"
+            imported=$(podman image inspect "$config" --format '{{.Id}}')
+            test "${imported#sha256:}" = "${config#sha256:}"
+            local_ref="$config"
+            printf 'imported_config=%s\n' "$config" | tee "$RUNNER_TEMP/receipt/import.txt"
           fi
-          timeout -k 5s 45s "$RUNTIME" run --rm --init --network none "$IMAGE" "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/receipt/pre-smoke.txt"
+          timeout -k 5s 45s "$RUNTIME" run --pull=never --rm --init --network none "$local_ref" "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/receipt/pre-smoke.txt"
           if [[ "$RUNTIME" == podman ]]; then
-            podman image rm "$IMAGE"
+            podman image rm "$local_ref"
           fi
       - name: Publish commit-addressed candidate and verify authenticated digest pull
         shell: bash
