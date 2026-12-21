@@ -1,0 +1,45 @@
+name: Versioned browser basket
+on:
+  push:
+    paths: ['.github/workflows/locked-basket.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: cycle
+      - run: |
+          echo 'c12e12f84b64a5e779b9c5cdab7787215df79f685f336be1b9467face31d1cea  cycle/sample.html' | sha256sum -c -
+          cd cycle
+          npm install --ignore-scripts --no-fund --no-audit playwright@1.62.0
+          node node_modules/playwright/cli.js install chromium --only-shell
+          cat > trial.cjs <<'JS'
+          const {chromium}=require('playwright')
+          const assert=require('node:assert/strict')
+          const {pathToFileURL}=require('node:url')
+          async function check(){
+            const b=await chromium.launch()
+            try {
+              assert.equal(b.version(),'151.0.7922.34')
+              const p=await b.newPage({offline:true})
+              await p.goto(pathToFileURL('sample.html').href)
+              for(const id of ['preview','discard','preview','apply','save']) await p.locator('#'+id).click()
+              const value=await p.locator('#snapshot').inputValue()
+              await p.reload()
+              await p.locator('#snapshot').fill(value)
+              await p.locator('#reopen').click()
+              assert.equal(await p.locator('#state').textContent(),'reopen')
+              assert.equal(await p.locator('#count').textContent(),'1')
+              console.log(b.version(), 'basket restored')
+            } finally {await b.close()}
+          }
+          check().catch(e=>{console.error(e);process.exitCode=1})
+          JS
+          for i in {1..10}; do timeout -k 2 30 node trial.cjs; done
