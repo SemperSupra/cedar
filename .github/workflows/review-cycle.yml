@@ -41,5 +41,5 @@ jobs:
           echo "c12e12f84b64a5e779b9c5cdab7787215df79f685f336be1b9467face31d1cea  cycle/sample.html" | sha256sum -c -
           for i in {1..10}; do
             echo "attempt $i"
-            /usr/bin/time -f 'elapsed=%e maxrss_kib=%M exit=%x' timeout -k 5s 35s "$RUNNER_TEMP/engine/bin/python" cycle/${{ matrix.engine }}.py
+            /usr/bin/time -f 'elapsed=%e maxrss_kib=%M exit=%x' timeout -k 5s 30s "$RUNNER_TEMP/engine/bin/python" cycle/watch.py ${{ matrix.engine }}
           done
