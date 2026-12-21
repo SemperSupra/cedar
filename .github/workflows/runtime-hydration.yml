@@ -1,0 +1,76 @@
+name: Qt standalone and extraction-only hydration
+on:
+  push:
+    branches: [main, rdte/runtime-hydration-r20]
+    paths:
+      - '.github/workflows/runtime-hydration.yml'
+      - 'runtime-provision/**'
+permissions:
+  contents: read
+  packages: write
+jobs:
+  hydrate:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native dependencies and unit controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libgles2 libopengl0 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-randr0 libxcb-render-util0 libxcb-image0 libxcb-xkb1 libasound2t64 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6
+          python3.12 -m unittest discover -s runtime-provision -q
+      - name: Verified standalone package closure and fixture
+        run: |
+          set -euo pipefail
+          w="$RUNNER_TEMP/qt-runtime"; mkdir -p "$w/wheels" "$w/evidence"
+          python3.12 -m venv "$w/standalone"
+          "$w/standalone/bin/python" -m pip download --only-binary=:all: --require-hashes -r runtime-provision/qt-linux-x64.lock -d "$w/wheels"
+          PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 "$w/standalone/bin/python" -m pip install --no-index --find-links "$w/wheels" --require-hashes --only-binary=:all: --no-compile -r runtime-provision/qt-linux-x64.lock
+          "$w/standalone/bin/python" -m pip check
+          PYTHONDONTWRITEBYTECODE=1 timeout -k 5s 35s "$w/standalone/bin/python" engine-trials/qt.py | tee "$w/evidence/standalone.json"
+      - name: Create immutable import-only bundle and repeat hydration
+        run: |
+          set -euo pipefail
+          w="$RUNNER_TEMP/qt-runtime"
+          PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 "$w/standalone/bin/python" -m pip install --target "$w/payload" --no-index --find-links "$w/wheels" --require-hashes --only-binary=:all: --no-compile -r runtime-provision/qt-linux-x64.lock
+          mv "$w/payload/bin" "$w/entry-wrappers"
+          mkdir -p "$w/payload/PySide6/Qt/resources/locales"
+          python3.12 runtime-provision/runtime.py pack "$w/payload" "$w/qt-runtime.tar.gz" | tee "$w/evidence/pack.json"
+          sha=$(sha256sum "$w/qt-runtime.tar.gz" | cut -d' ' -f1)
+          for n in one two; do
+            python3.12 runtime-provision/runtime.py hydrate "$w/qt-runtime.tar.gz" "$sha" "$w/$n" | tee "$w/evidence/hydrate-$n.json"
+            PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$w/$n" timeout -k 5s 35s python3.12 -S engine-trials/qt.py | tee "$w/evidence/trial-$n.json"
+            python3.12 runtime-provision/runtime.py dehydrate "$w/qt-runtime.tar.gz" "$sha" "$w/$n" | tee "$w/evidence/dehydrate-$n.json"
+            test ! -e "$w/$n"
+          done
+          echo "$sha  qt-runtime.tar.gz" > "$w/evidence/sha256.txt"
+          cp "$w/qt-runtime.tar.gz" "$w/evidence/"
+      - name: Publish generic hydration carrier and pull exact digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          w="$RUNNER_TEMP/qt-runtime"; image=ghcr.io/sempersupra/cedar-browser-rdte-qt-hydration
+          mkdir "$w/container"; cp "$w/qt-runtime.tar.gz" "$w/container/"; cp runtime-provision/README.md runtime-provision/qt-linux-x64.lock "$w/container/"
+          printf 'FROM scratch\nCOPY qt-runtime.tar.gz /qt-runtime.tar.gz\nCOPY README.md qt-linux-x64.lock /provenance/\nLABEL org.opencontainers.image.source="https://github.com/SemperSupra/cedar"\n' > "$w/container/Dockerfile"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -t "$image:$GITHUB_SHA" "$w/container"
+          docker push "$image:$GITHUB_SHA" | tee "$w/evidence/push.log"
+          digest=$(docker image inspect "$image:$GITHUB_SHA" --format '{{index .RepoDigests 0}}')
+          test "${digest#*@sha256:}" != "$digest"
+          docker pull "$digest"
+          cid=$(docker create "$digest" /unused); trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/qt-runtime.tar.gz" "$w/readback.tar.gz"
+          cmp "$w/readback.tar.gz" "$w/qt-runtime.tar.gz"
+          printf '%s\n' "$digest" | tee "$w/evidence/oci-digest.txt"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: qt-hydration-evidence
+          path: ${{ runner.temp }}/qt-runtime/evidence/
+          compression-level: 0
+          retention-days: 1
