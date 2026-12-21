@@ -1,0 +1,21 @@
+name: Devcontainer benchmark evidence validation
+on:
+  push:
+    branches: [main, rdte/br15-benchmark-evidence]
+    paths:
+      - 'devcontainer-runtime/benchmark_receipt.py'
+      - 'devcontainer-runtime/test_benchmark_receipt.py'
+      - '.github/workflows/benchmark-receipt.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  controls:
+    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s devcontainer-runtime -p test_benchmark_receipt.py -v
