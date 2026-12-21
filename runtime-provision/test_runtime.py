@@ -22,6 +22,12 @@ class Runtime(unittest.TestCase):
   self.assertFalse(self.dest.exists());self.assertEqual(list(self.root.glob('.cedar-hydrate-*')),[])
  def test_roundtrip(self):
   r.hydrate(self.arc,self.digest,self.dest);self.assertEqual((self.dest/'a').read_bytes(),b'abc');self.assertTrue(os.access(self.dest/'bin'/'x',os.X_OK));r.dehydrate(self.arc,self.dest,self.digest);self.assertFalse(self.dest.exists());r.hydrate(self.arc,self.digest,self.dest);r.dehydrate(self.arc,self.dest,self.digest)
+ def test_declared_empty_directory(self):
+  empty=self.src/'declared-empty';empty.mkdir();arc=self.root/'with-empty.tar.gz';r.pack(self.src,arc);digest=r.sha(arc)
+  r.hydrate(arc,digest,self.dest);self.assertTrue((self.dest/'declared-empty').is_dir());r.dehydrate(arc,self.dest,digest);self.assertFalse(self.dest.exists())
+ def test_newer_glibc_refused(self):
+  host=r.host()
+  if host['libc'][0]=='glibc':host['libc'][1]='999.0';self.assertFalse(r.host_compatible(host))
  def test_wrong_digest(self):self.refuse(self.arc,'0'*64)
  def test_missing(self):
   a=self.corrupt(lambda h,d:None if h.name=='payload/a' else (h,d));self.refuse(a,r.sha(a))
