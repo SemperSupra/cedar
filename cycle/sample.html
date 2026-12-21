@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Fruit basket exercise</title>
+</head>
+<body>
+<main>
+<h1>Fruit basket</h1>
+<p>Preview a pear, then add it to the basket or discard the preview.</p>
+<button id="preview">Preview pear</button>
+<button id="discard">Discard</button>
+<button id="apply">Add pear</button>
+<p>Basket size <output id="count">0</output></p>
+<p>Last action <output id="state">empty</output></p>
+<button id="save">Save basket</button>
+<label>Basket snapshot <input id="snapshot" autocomplete="off"></label>
+<button id="reopen">Reopen basket</button>
+</main>
+<script>
+(() => {
+  const item = 'pear';
+  const basket = new Set();
+  const field = document.getElementById('snapshot');
+  const snapshot = JSON.stringify({fruit:[item]});
+  let staged = null;
+
+  function report(action) {
+    document.getElementById('count').textContent = String(basket.size);
+    document.getElementById('state').textContent = action;
+  }
+
+  const handlers = {
+    preview() {
+      if (basket.has(item)) return 'replayRejected';
+      staged = item;
+      return 'preview';
+    },
+    discard() {
+      staged = null;
+      return 'discard';
+    },
+    apply() {
+      if (staged !== item || basket.has(item)) return 'blocked';
+      basket.add(staged);
+      staged = null;
+      return 'apply';
+    },
+    save() {
+      if (!basket.has(item)) return 'blocked';
+      field.value = JSON.stringify({fruit:Array.from(basket)});
+      return 'save';
+    },
+    reopen() {
+      if (staged || basket.size || field.value !== snapshot) return 'blocked';
+      basket.add(item);
+      return 'reopen';
+    }
+  };
+  for (const [id, handler] of Object.entries(handlers)) {
+    document.getElementById(id).onclick = () => report(handler());
+  }
+})();
+</script>
+</body>
+</html>

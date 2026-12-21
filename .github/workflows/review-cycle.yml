@@ -1,0 +1,45 @@
+name: Offline basket review
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/review-cycle.yml'
+      - 'cycle/**'
+permissions:
+  contents: read
+jobs:
+  trial:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: offscreen
+            dependency: PySide6==6.9.3
+          - engine: driver
+            dependency: playwright==1.59.0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            cycle
+      - name: Install offscreen Qt system libraries
+        if: matrix.engine == 'offscreen'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libgles2 libopengl0 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-randr0 libxcb-render-util0 libxcb-image0 libxcb-xkb1 libasound2t64 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6
+      - name: Install isolated runtime
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/engine"
+          "$RUNNER_TEMP/engine/bin/python" -m pip install --only-binary=:all: '${{ matrix.dependency }}'
+      - name: Run ten independent processes
+        run: |
+          set -eu
+          echo "c12e12f84b64a5e779b9c5cdab7787215df79f685f336be1b9467face31d1cea  cycle/sample.html" | sha256sum -c -
+          for i in {1..10}; do
+            echo "attempt $i"
+            /usr/bin/time -f 'elapsed=%e maxrss_kib=%M exit=%x' timeout -k 5s 35s "$RUNNER_TEMP/engine/bin/python" cycle/${{ matrix.engine }}.py
+          done
