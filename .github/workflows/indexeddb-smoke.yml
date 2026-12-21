@@ -1,0 +1,37 @@
+name: Synthetic IndexedDB transaction smoke
+on:
+  push:
+    paths:
+      - '.github/workflows/indexeddb-smoke.yml'
+      - 'indexeddb-smoke/**'
+permissions:
+  contents: read
+jobs:
+  smoke:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: indexeddb-smoke
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+      - name: Install public isolated test dependency
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/fixture-deps" --ignore-scripts --no-save --no-audit --no-fund playwright@1.62.1
+      - name: Run fictional local profile in sandbox
+        run: |
+          set -eu
+          node --version
+          echo "eef699f24399b01f6cbe2d928f9cec1014a18fdd46cbcef3bef78617a6726e61  indexeddb-smoke/check.cjs" | sha256sum -c -
+          node --check indexeddb-smoke/check.cjs
+          export NODE_PATH="$RUNNER_TEMP/fixture-deps/node_modules"
+          export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+          "$CHROMIUM_EXECUTABLE" --version
+          timeout -k 5s 120s node indexeddb-smoke/check.cjs
