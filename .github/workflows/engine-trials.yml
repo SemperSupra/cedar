@@ -1,0 +1,41 @@
+name: Offline browser engine trials
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/engine-trials.yml'
+      - 'engine-trials/**'
+permissions:
+  contents: read
+jobs:
+  trial:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: qt
+            dependency: PySide6==6.9.3
+          - engine: driver
+            dependency: playwright==1.59.0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            browser-smoke
+            engine-trials
+      - name: Install isolated runtime
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/engine"
+          "$RUNNER_TEMP/engine/bin/python" -m pip install --only-binary=:all: '${{ matrix.dependency }}'
+      - name: Run ten independent processes
+        run: |
+          set -eu
+          node browser-smoke/check.cjs --unit
+          for i in {1..10}; do
+            echo "attempt $i"
+            /usr/bin/time -f 'elapsed=%e maxrss_kib=%M exit=%x' timeout -k 5s 35s "$RUNNER_TEMP/engine/bin/python" engine-trials/${{ matrix.engine }}.py
+          done
