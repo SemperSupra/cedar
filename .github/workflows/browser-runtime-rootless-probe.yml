@@ -1,0 +1,47 @@
+name: Cedar rootless OCI venue probe
+on:
+  push:
+    branches: [rdte/br13-oci]
+    paths: ['.github/workflows/browser-runtime-rootless-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rootless:
+    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/rdte/br13-oci'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: playwright
+            digest: ghcr.io/sempersupra/cedar-browser-rdte-playwright@sha256:341204e7daf4fe7af43710923db019cbefa0c02b348dfdc293ebae15e03104bc
+          - profile: combined
+            digest: ghcr.io/sempersupra/cedar-browser-rdte-combined@sha256:eda7b0e3f8d942d1d2f1b6db7ebede75bada2db637d2559784e6c3e1cb2179c1
+    env:
+      PROFILE: ${{ matrix.profile }}
+      DIGEST: ${{ matrix.digest }}
+    steps:
+      - name: Discover and use standard rootless OCI runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/receipt"
+          mkdir -p "$root"
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns fuse-overlayfs catatonit
+          fi
+          podman --version | tee "$root/runtime.txt"
+          test "$(id -u)" != 0
+          podman info --format '{{.Host.Security.Rootless}}' | tee "$root/rootless.txt"
+          grep -Fx true "$root/rootless.txt"
+          podman pull "$DIGEST" 2>&1 | tee "$root/pull.txt"
+          timeout -k 5s 45s podman run --rm --init --network none "$DIGEST" "$PROFILE" 2>&1 | tee "$root/smoke.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cedar-rootless-${{ matrix.profile }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/receipt
+          retention-days: 7
