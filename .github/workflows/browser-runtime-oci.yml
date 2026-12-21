@@ -1,0 +1,111 @@
+name: Cedar OCI browser runtimes
+on:
+  push:
+    branches: [main, rdte/br13-oci]
+    paths:
+      - '.github/workflows/browser-runtime-oci.yml'
+      - 'browser-runtime/oci/**'
+      - 'browser-smoke/fixture.html'
+      - 'engine-trials/qt.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rdte/br13-oci')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [qt, playwright, combined]
+    env:
+      PROFILE: ${{ matrix.profile }}
+      REGISTRY: ghcr.io/sempersupra/cedar-browser-rdte
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            browser-runtime/oci
+            browser-smoke
+            engine-trials
+      - name: Build candidate from resolved base and collect package inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/receipt"
+          mkdir -p "$root"
+          docker pull --platform linux/amd64 python:3.12-slim-bookworm
+          base=$(docker image inspect python:3.12-slim-bookworm --format '{{index .RepoDigests 0}}')
+          test -n "$base"
+          printf 'source=%s\nbase=%s\nprofile=%s\n' "$GITHUB_SHA" "$base" "$PROFILE" | tee "$root/build.txt"
+          image="$REGISTRY-$PROFILE:sha-$GITHUB_SHA"
+          docker build --platform linux/amd64 --target "$PROFILE" --build-arg "BASE_IMAGE=$base" \
+            --label "org.opencontainers.image.source=https://github.com/SemperSupra/cedar" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -f browser-runtime/oci/Dockerfile -t "$image" .
+          docker image inspect "$image" --format 'local_config={{.Id}}' | tee -a "$root/build.txt"
+          docker run --rm --network none "$image" inventory | tee "$root/inventory.txt"
+          printf 'IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+      - name: Pre-publication isolated qualification
+        id: pre
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout -k 5s 45s docker run --rm --init --network none "$IMAGE" "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/receipt/pre-smoke.txt"
+      - name: Publish commit-addressed candidate and verify authenticated digest pull
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/receipt"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE" | tee "$root/push.txt"
+          digest=$(docker image inspect "$IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -F "$REGISTRY-$PROFILE@sha256:" | head -1)
+          test -n "$digest"
+          printf '%s\n' "$digest" | tee "$root/digest.txt"
+          config=$(docker image inspect "$IMAGE" --format '{{.Id}}')
+          docker image rm "$IMAGE"
+          docker pull "$digest"
+          test "$(docker image inspect "$digest" --format '{{.Id}}')" = "$config"
+          printf 'DIGEST=%s\n' "$digest" >> "$GITHUB_ENV"
+      - name: Check anonymous public pull without registry credentials
+        id: anonymous
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          cfg=$(mktemp -d)
+          trap 'rm -rf "$cfg"' EXIT
+          docker --config "$cfg" pull "$DIGEST" 2>&1 | tee "$RUNNER_TEMP/receipt/anonymous-pull.txt"
+      - name: Verify published image offline by exact digest
+        id: post
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout -k 5s 45s docker run --rm --init --network none "$DIGEST" "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/receipt/post-smoke.txt"
+      - name: Record gate summary
+        if: always()
+        shell: bash
+        env:
+          PRE: ${{ steps.pre.outcome }}
+          ANON: ${{ steps.anonymous.outcome }}
+          POST: ${{ steps.post.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/receipt"
+          printf 'pre-smoke=%s\nanonymous-pull=%s\npost-smoke=%s\n' "$PRE" "$ANON" "$POST" | tee "$RUNNER_TEMP/receipt/gates.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$PRE" = success && test "$ANON" = success && test "$POST" = success
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cedar-oci-${{ matrix.profile }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/receipt
+          retention-days: 7
