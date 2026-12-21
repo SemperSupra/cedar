@@ -1,7 +1,7 @@
 name: Cedar OCI browser runtimes
 on:
   push:
-    branches: [main, rdte/br13-oci]
+    branches: [main, rdte/br15-venue-matrix]
     paths:
       - '.github/workflows/browser-runtime-oci.yml'
       - 'browser-runtime/oci/**'
@@ -12,8 +12,8 @@ permissions:
   contents: read
 jobs:
   candidate:
-    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rdte/br13-oci')
-    runs-on: ubuntu-24.04
+    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rdte/br15-venue-matrix')
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 18
     permissions:
       contents: read
@@ -21,9 +21,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [qt, playwright, combined]
+        include:
+          - profile: qt
+            runner: ubuntu-24.04
+            runtime: docker
+          - profile: playwright
+            runner: ubuntu-22.04
+            runtime: podman
+          - profile: combined
+            runner: ubuntu-22.04
+            runtime: podman
     env:
       PROFILE: ${{ matrix.profile }}
+      RUNTIME: ${{ matrix.runtime }}
       REGISTRY: ghcr.io/sempersupra/cedar-browser-rdte
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -33,6 +43,25 @@ jobs:
             browser-runtime/oci
             browser-smoke
             engine-trials
+      - name: Verify ordinary execution venue
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/receipt"
+          mkdir -p "$root"
+          printf 'profile=%s\nruntime=%s\nrunner=%s\n' "$PROFILE" "$RUNTIME" "$RUNNER_OS" | tee "$root/venue.txt"
+          if [[ "$RUNTIME" == podman ]]; then
+            if ! command -v podman >/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns fuse-overlayfs catatonit
+            fi
+            test "$(id -u)" != 0
+            podman --version | tee -a "$root/venue.txt"
+            test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+            printf 'rootless=true\n' | tee -a "$root/venue.txt"
+          else
+            docker --version | tee -a "$root/venue.txt"
+          fi
       - name: Build candidate from resolved base and collect package inventory
         shell: bash
         run: |
@@ -58,7 +87,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          timeout -k 5s 45s docker run --rm --init --network none "$IMAGE" "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/receipt/pre-smoke.txt"
+          local_ref="$IMAGE"
+          if [[ "$RUNTIME" == podman ]]; then
+            # Podman 3.4 can normalize docker-archive tags. Verify and run the
+            # exact immutable local config ID instead of trusting the tag.
+            config=$(docker image inspect "$IMAGE" --format '{{.Id}}')
+            docker save "$IMAGE" | podman load
+            imported=$(podman image inspect "$config" --format '{{.Id}}')
+            test "${imported#sha256:}" = "${config#sha256:}"
+            local_ref="$config"
+            printf 'imported_config=%s\n' "$config" | tee "$RUNNER_TEMP/receipt/import.txt"
+          fi
+          timeout -k 5s 45s "$RUNTIME" run --pull=never --rm --init --network none "$local_ref" "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/receipt/pre-smoke.txt"
+          if [[ "$RUNTIME" == podman ]]; then
+            podman image rm "$local_ref"
+          fi
       - name: Publish commit-addressed candidate and verify authenticated digest pull
         shell: bash
         env:
@@ -92,7 +135,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          timeout -k 5s 45s docker run --rm --init --network none "$DIGEST" "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/receipt/post-smoke.txt"
+          if [[ "$RUNTIME" == podman ]]; then
+            podman pull "$DIGEST" 2>&1 | tee "$RUNNER_TEMP/receipt/venue-pull.txt"
+          fi
+          timeout -k 5s 45s "$RUNTIME" run --rm --init --network none "$DIGEST" "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/receipt/post-smoke.txt"
       - name: Record gate summary
         if: always()
         shell: bash
