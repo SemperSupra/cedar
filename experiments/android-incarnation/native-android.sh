@@ -49,6 +49,17 @@ set -e
 test "$license_rc" -eq 0 || { echo "SDK_LICENSE_STEP_FAILED=$license_rc"; exit 4; }
 timeout 420 "$SDKMANAGER" --install 'platform-tools' emulator "$platform" "$bt" "$image" >"$OUT/sdk-install.log" 2>&1 || { tail -n 30 "$OUT/sdk-install.log"; echo 'SDK_INSTALL_FAILED'; exit 4; }
 export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
+# Official emulator dynamically links host libraries even with -no-audio.
+qemu="$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+ldd "$qemu" >"$OUT/ldd-before.txt"
+if grep -q 'not found' "$OUT/ldd-before.txt"; then
+  timeout 120 sudo apt-get update -qq >"$OUT/apt-update.log" 2>&1
+  timeout 120 sudo apt-get install -y --no-install-recommends libpulse0 libasound2t64 libnss3 libx11-6 libxkbcommon0 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libxrender1 libgl1 libdbus-1-3 libxcb1 libxcb-xfixes0 libxcb-shm0 >"$OUT/apt-install.log" 2>&1
+fi
+ldd "$qemu" >"$OUT/ldd-after.txt"
+if grep -q 'not found' "$OUT/ldd-after.txt"; then
+  grep 'not found' "$OUT/ldd-after.txt"; echo 'NATIVE_LOADER_DEPENDENCY_UNRESOLVED'; exit 4
+fi
 "$sdk/emulator/emulator" -version >"$OUT/emulator-version.txt" 2>&1
 adb version >"$OUT/adb-version.txt"
 for path in "$sdk/emulator/source.properties" "$sdk/system-images/android-35/google_apis/x86_64/source.properties" "$sdk/build-tools/35.0.0/source.properties" "$sdk/platforms/android-35/source.properties"; do
