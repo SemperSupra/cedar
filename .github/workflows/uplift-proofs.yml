@@ -1,0 +1,180 @@
+name: Legacy-to-Modern Format Uplift Proofs
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/uplift-proofs.yml"
+      - "tools/office/**"
+  push:
+    branches:
+      - "main"
+      - "feature/issue-*-uplift-proofs"
+    paths:
+      - ".github/workflows/uplift-proofs.yml"
+      - "tools/office/**"
+
+permissions:
+  contents: read
+
+jobs:
+  uplift-proofs:
+    name: Prove legacy -> modern uplifts (zero local installs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install LibreOffice headless + Python Office libraries
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw
+          pip install --quiet python-docx openpyxl python-pptx olefile
+      - name: Run legacy-to-modern uplift proofs
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys, tempfile
+          import docx, openpyxl, pptx
+
+          sys.path.insert(0, os.path.abspath("tools/office"))
+          import inspect_office_binary as bin_insp
+          import validate_ooxml_opc as opc
+
+          def lo_convert(src: str, fmt: str, out_dir: str) -> str:
+              os.makedirs(out_dir, exist_ok=True)
+              subprocess.run(
+                  ["soffice", "--headless", "--convert-to", fmt, "--outdir", out_dir, src],
+                  check=True, capture_output=True, text=True,
+              )
+              stem = os.path.splitext(os.path.basename(src))[0]
+              out_p = os.path.join(out_dir, f"{stem}.{fmt}")
+              assert os.path.isfile(out_p), f"Missing uplifted file: {out_p}"
+              return out_p
+
+          results = []
+          with tempfile.TemporaryDirectory(prefix="uplift-gha-") as td:
+              # Helper: seed legacy binary fixtures solely for uplift codec verification
+              # 1. .doc -> .docx uplift
+              seed_docx = os.path.join(td, "seed_word.docx")
+              d = docx.Document()
+              d.add_heading("Uplift Spec", level=1)
+              d.add_paragraph("Legacy Word body text preserved.")
+              d.save(seed_docx)
+              legacy_doc = lo_convert(seed_docx, "doc", os.path.join(td, "legacy"))
+              with open(legacy_doc, "rb") as f:
+                  src_info = bin_insp.inspect_bytes(f.read(), "seed_word.doc")
+              up_docx = lo_convert(legacy_doc, "docx", os.path.join(td, "uplifted"))
+              opc_d = opc.validate_ooxml_file(up_docx)
+              d_up = docx.Document(up_docx)
+              d_txt = "\n".join(p.text for p in d_up.paragraphs)
+              results.append({
+                  "uplift": ".doc->.docx",
+                  "source_container": src_info.get("container"),
+                  "source_family": src_info.get("family"),
+                  "target_opc_ok": opc_d["ok"],
+                  "target_opc_errors": opc_d["error_count"],
+                  "heading_ok": "Uplift Spec" in d_txt,
+                  "body_ok": "Legacy Word body text preserved." in d_txt,
+                  "ok": bool(src_info["family"] == "word_97_2003" and opc_d["ok"] and "Uplift Spec" in d_txt and "Legacy Word body text preserved." in d_txt),
+              })
+
+              # 2. .xls -> .xlsx uplift (values + formula)
+              seed_xlsx = os.path.join(td, "seed_excel.xlsx")
+              wb = openpyxl.Workbook()
+              ws = wb.active
+              ws.title = "Budget"
+              ws["A1"] = "Item"; ws["B1"] = "Cost"
+              ws["A2"] = "Compute"; ws["B2"] = 120
+              ws["A3"] = "Storage"; ws["B3"] = 80
+              ws["A4"] = "Total"; ws["B4"] = "=SUM(B2:B3)"
+              wb.save(seed_xlsx)
+              legacy_xls = lo_convert(seed_xlsx, "xls", os.path.join(td, "legacy"))
+              with open(legacy_xls, "rb") as f:
+                  xs_info = bin_insp.inspect_bytes(f.read(), "seed_excel.xls")
+              up_xlsx = lo_convert(legacy_xls, "xlsx", os.path.join(td, "uplifted"))
+              opc_x = opc.validate_ooxml_file(up_xlsx)
+              wb_up = openpyxl.load_workbook(up_xlsx, data_only=False)
+              ws_up = wb_up["Budget"]
+              f_ok = ws_up["B4"].value == "=SUM(B2:B3)" and ws_up["B2"].value == 120 and ws_up["B3"].value == 80
+              results.append({
+                  "uplift": ".xls->.xlsx",
+                  "source_container": xs_info.get("container"),
+                  "source_family": xs_info.get("family"),
+                  "target_opc_ok": opc_x["ok"],
+                  "target_opc_errors": opc_x["error_count"],
+                  "formula_ok": f_ok,
+                  "ok": bool(xs_info["family"] == "excel_biff" and opc_x["ok"] and f_ok),
+              })
+
+              # 3. .ppt -> .pptx uplift
+              seed_pptx = os.path.join(td, "seed_ppt.pptx")
+              prs = pptx.Presentation()
+              sl = prs.slides.add_slide(prs.slide_layouts[0])
+              sl.shapes.title.text = "Uplift Deck"
+              sl.placeholders[1].text = "Legacy PPT slide uplifted."
+              prs.save(seed_pptx)
+              legacy_ppt = lo_convert(seed_pptx, "ppt", os.path.join(td, "legacy"))
+              with open(legacy_ppt, "rb") as f:
+                  ps_info = bin_insp.inspect_bytes(f.read(), "seed_ppt.ppt")
+              up_pptx = lo_convert(legacy_ppt, "pptx", os.path.join(td, "uplifted"))
+              opc_p = opc.validate_ooxml_file(up_pptx)
+              prs_up = pptx.Presentation(up_pptx)
+              texts = [sh.text for sh in prs_up.slides[0].shapes if sh.has_text_frame]
+              p_ok = "Uplift Deck" in texts and "Legacy PPT slide uplifted." in texts
+              results.append({
+                  "uplift": ".ppt->.pptx",
+                  "source_container": ps_info.get("container"),
+                  "source_family": ps_info.get("family"),
+                  "target_opc_ok": opc_p["ok"],
+                  "target_opc_errors": opc_p["error_count"],
+                  "slide_text_ok": p_ok,
+                  "ok": bool(ps_info["family"] == "powerpoint_97_2003" and opc_p["ok"] and p_ok),
+              })
+
+              # 4. .rtf -> .docx uplift
+              rtf_in = os.path.join(td, "legacy_note.rtf")
+              with open(rtf_in, "w", encoding="ascii") as f:
+                  f.write(r"{\rtf1\ansi{\fonttbl\f0 Arial;}\f0\pard Legacy RTF uplifted cleanly.\par}")
+              up_rtf = lo_convert(rtf_in, "docx", os.path.join(td, "uplifted"))
+              opc_r = opc.validate_ooxml_file(up_rtf)
+              r_txt = "\n".join(p.text for p in docx.Document(up_rtf).paragraphs)
+              r_ok = "Legacy RTF uplifted cleanly." in r_txt
+              results.append({
+                  "uplift": ".rtf->.docx",
+                  "target_opc_ok": opc_r["ok"],
+                  "target_opc_errors": opc_r["error_count"],
+                  "body_ok": r_ok,
+                  "ok": bool(opc_r["ok"] and r_ok),
+              })
+
+              # 5. .csv -> .xlsx uplift
+              csv_in = os.path.join(td, "legacy_table.csv")
+              with open(csv_in, "w", encoding="utf-8") as f:
+                  f.write("Name,Count\nAlpha,7\nBeta,14\n")
+              up_csv = lo_convert(csv_in, "xlsx", os.path.join(td, "uplifted"))
+              opc_c = opc.validate_ooxml_file(up_csv)
+              wsc = openpyxl.load_workbook(up_csv, data_only=True).active
+              c_ok = wsc["A2"].value == "Alpha" and wsc["B3"].value == 14
+              results.append({
+                  "uplift": ".csv->.xlsx",
+                  "target_opc_ok": opc_c["ok"],
+                  "target_opc_errors": opc_c["error_count"],
+                  "cell_ok": c_ok,
+                  "ok": bool(opc_c["ok"] and c_ok),
+              })
+
+          out = {"ok": all(r["ok"] for r in results), "policy": "ingest-and-uplift-only", "results": results}
+          with open("uplift-proofs-receipt.json", "w", encoding="utf-8") as f:
+              json.dump(out, f, indent=2)
+          print(json.dumps(out, indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+              sf.write("### Legacy -> Modern Uplift Proofs\n```json\n" + json.dumps(out, indent=2) + "\n```\n")
+          sys.exit(0 if out["ok"] else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uplift-proofs-receipt
+          path: uplift-proofs-receipt.json
