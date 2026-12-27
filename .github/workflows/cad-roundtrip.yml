@@ -244,7 +244,7 @@ jobs:
               with open(iges_rt, "wb") as f: f.write(cad.emit_any(ir_iges, "iges"))
               p_iges = cad.verify_parity(ir_iges, cad.extract_any(iges_rt))
 
-              i_out = subprocess.run([fc_bin, imp_s], capture_output=True, text=True, env=env, check=False)
+              i_out = subprocess.run([fc_bin, "-c", f"exec(open({imp_s!r}).read())"], capture_output=True, text=True, env=env, check=False)
               reloaded = {}
               if os.path.isfile(reload_json):
                   with open(reload_json, "r", encoding="utf-8") as fh:
