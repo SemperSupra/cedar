@@ -112,21 +112,17 @@ jobs:
             python-cad-receipt.json
 
   openscad-and-freecad:
-    name: OpenSCAD + FreeCADCmd headless round-trip
+    name: OpenSCAD headless round-trip
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install OpenSCAD and FreeCAD headless
+      - name: Install OpenSCAD headless
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openscad xvfb
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq freecad || \
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libfreecad-python3-0.20 || true
-          echo "OPENSCAD=$(command -v openscad || echo missing)"
-          echo "FREECAD=$(command -v freecadcmd || command -v FreeCADCmd || echo missing)"
       - name: OpenSCAD CSG -> STL -> cedar.cad.v1 -> STL/OBJ/glTF round-trip
         run: |
           python - <<'PY'
@@ -159,7 +155,26 @@ jobs:
               sf.write("### OpenSCAD Round-Trip\n```json\n" + json.dumps(out, indent=2) + "\n```\n")
           sys.exit(0 if out["ok"] else 1)
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openscad-receipt
+          path: openscad-receipt.json
+
+  freecad-brep:
+    name: FreeCAD B-Rep STEP & IGES round-trip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: fc
+          create-args: >-
+            -c conda-forge
+            python=3.11
+            freecad
       - name: FreeCAD B-Rep STEP & IGES -> cedar.cad.v1 -> FreeCAD reload
+        shell: bash -el {0}
         run: |
           python - <<'PY'
           import json, os, shutil, subprocess, sys, tempfile
@@ -169,23 +184,23 @@ jobs:
 
           fc_bin = shutil.which("freecadcmd") or shutil.which("FreeCADCmd")
           if not fc_bin:
-              out = {"ok": True, "skipped": True, "reason": "freecadcmd not in Ubuntu apt repo on this runner image"}
-              with open("freecad-receipt.json", "w", encoding="utf-8") as f:
-                  json.dump(out, f, indent=2)
-              print(json.dumps(out, indent=2))
-              sys.exit(0)
+              print("ERROR: freecadcmd missing in conda-forge environment")
+              sys.exit(1)
 
           fc_export = r"""
-          import sys, FreeCAD, Part
-          step_p, iges_p = sys.argv[-2], sys.argv[-1]
+          import os, FreeCAD, Part
+          step_p = os.environ["FC_STEP_IN"]
+          iges_p = os.environ["FC_IGES_IN"]
           box = Part.makeBox(10, 20, 30)
           box.exportStep(step_p)
           box.exportIges(iges_p)
+          print("FC_VERSION=" + ".".join(FreeCAD.Version()[:3]))
           print("FC_EXPORT_VOL=" + str(round(box.Volume, 4)))
           """
           fc_import = r"""
-          import sys, FreeCAD, Part
-          step_p, iges_p = sys.argv[-2], sys.argv[-1]
+          import os, FreeCAD, Part
+          step_p = os.environ["FC_STEP_RT"]
+          iges_p = os.environ["FC_IGES_RT"]
           s = Part.Shape(); s.read(step_p)
           g = Part.Shape(); g.read(iges_p)
           print(f"FC_STEP_VOL={s.Volume:.4f}|VALID={s.isValid()}|SOLIDS={len(s.Solids)}")
@@ -203,13 +218,11 @@ jobs:
               with open(exp_s, "w", encoding="utf-8") as f: f.write(fc_export)
               with open(imp_s, "w", encoding="utf-8") as f: f.write(fc_import)
 
-              e_out = subprocess.run(
-                  [fc_bin, exp_s, step_in, iges_in],
-                  capture_output=True, text=True, check=False,
-              )
-              if e_out.returncode != 0 or not os.path.isfile(step_in):
-                  print("FreeCAD export stderr:", e_out.stderr)
+              env = dict(os.environ, FC_STEP_IN=step_in, FC_IGES_IN=iges_in, FC_STEP_RT=step_rt, FC_IGES_RT=iges_rt)
+              e_out = subprocess.run([fc_bin, exp_s], capture_output=True, text=True, env=env, check=False)
+              if e_out.returncode != 0 or not os.path.isfile(step_in) or not os.path.isfile(iges_in):
                   print("FreeCAD export stdout:", e_out.stdout)
+                  print("FreeCAD export stderr:", e_out.stderr)
                   sys.exit(1)
 
               ir_step = cad.extract_any(step_in)
@@ -220,28 +233,28 @@ jobs:
               with open(iges_rt, "wb") as f: f.write(cad.emit_any(ir_iges, "iges"))
               p_iges = cad.verify_parity(ir_iges, cad.extract_any(iges_rt))
 
-              i_out = subprocess.run(
-                  [fc_bin, imp_s, step_rt, iges_rt],
-                  capture_output=True, text=True, check=False,
-              )
+              i_out = subprocess.run([fc_bin, imp_s], capture_output=True, text=True, env=env, check=False)
               print(e_out.stdout.strip())
               print(i_out.stdout.strip())
               step_vol_ok = "FC_STEP_VOL=6000.0000" in i_out.stdout and "VALID=True" in i_out.stdout
-              results.append({"engine": "freecad", "case": "step->ir->step", "ok": p_step["ok"] and step_vol_ok, "parity": p_step, "reload": step_vol_ok})
-              results.append({"engine": "freecad", "case": "iges->ir->iges", "ok": p_iges["ok"] and i_out.returncode == 0, "parity": p_iges})
+              iges_ok = "FC_IGES_VALID=True" in i_out.stdout
+              fc_ver = ""
+              for ln in e_out.stdout.splitlines():
+                  if ln.startswith("FC_VERSION="):
+                      fc_ver = ln.split("=", 1)[1].strip()
+              results.append({"engine": "freecad", "version": fc_ver, "case": "step->ir->step", "ok": bool(p_step["ok"] and step_vol_ok), "parity": p_step, "reload_vol_6000_valid": step_vol_ok})
+              results.append({"engine": "freecad", "version": fc_ver, "case": "iges->ir->iges", "ok": bool(p_iges["ok"] and iges_ok and i_out.returncode == 0), "parity": p_iges, "reload_valid": iges_ok})
 
           out = {"ok": all(r["ok"] for r in results), "results": results}
           with open("freecad-receipt.json", "w", encoding="utf-8") as f:
               json.dump(out, f, indent=2)
           print(json.dumps(out, indent=2))
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
-              sf.write("### FreeCAD Round-Trip\n```json\n" + json.dumps(out, indent=2) + "\n```\n")
+              sf.write("### FreeCAD B-Rep Round-Trip\n```json\n" + json.dumps(out, indent=2) + "\n```\n")
           sys.exit(0 if out["ok"] else 1)
           PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: openscad-freecad-receipt
-          path: |
-            openscad-receipt.json
-            freecad-receipt.json
+          name: freecad-receipt
+          path: freecad-receipt.json
