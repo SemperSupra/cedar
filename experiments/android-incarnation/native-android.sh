@@ -57,8 +57,11 @@ if grep -q 'not found' "$OUT/ldd-before.txt"; then
   timeout 120 sudo apt-get install -y --no-install-recommends libpulse0 libasound2t64 libnss3 libx11-6 libxkbcommon0 libxcomposite1 libxcursor1 libxi6 libxtst6 libxrandr2 libxrender1 libgl1 libdbus-1-3 libxcb1 libxcb-xfixes0 libxcb-shm0 >"$OUT/apt-install.log" 2>&1
 fi
 ldd "$qemu" >"$OUT/ldd-after.txt"
+# Direct qemu ldd cannot see SDK-bundled Qt/emu libraries that the official launcher
+# supplies through its private search path; record diagnostics but use launcher -version
+# as the actual load gate. No pass is possible without full runtime controls below.
 if grep -q 'not found' "$OUT/ldd-after.txt"; then
-  grep 'not found' "$OUT/ldd-after.txt"; echo 'NATIVE_LOADER_DEPENDENCY_UNRESOLVED'; exit 4
+  grep 'not found' "$OUT/ldd-after.txt"; echo 'DIRECT_LDD_DIAGNOSTIC_ONLY'
 fi
 "$sdk/emulator/emulator" -version >"$OUT/emulator-version.txt" 2>&1
 adb version >"$OUT/adb-version.txt"
