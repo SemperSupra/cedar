@@ -684,6 +684,7 @@ def extract_gltf(text: str, source: str = "mesh.gltf") -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 STEP_ENT_RE = re.compile(r"#(\d+)\s*=\s*([A-Z0-9_]+)\s*\((.*)\)\s*;", re.DOTALL)
+STEP_COMPLEX_RE = re.compile(r"#(\d+)\s*=\s*(\(.*\))\s*;", re.DOTALL)
 STEP_REF_RE = re.compile(r"#(\d+)")
 
 
@@ -697,10 +698,23 @@ def extract_step(text: str, source: str = "model.step") -> dict[str, Any]:
 
     entities: list[dict[str, Any]] = []
     ids: set[int] = set()
-    for stmt in data_raw.split(";"):
-        s = stmt.strip()
-        if not s:
-            continue
+    # Split on semicolons outside single-quoted STEP strings
+    stmts: list[str] = []
+    cur: list[str] = []
+    in_str = False
+    for ch in data_raw:
+        if ch == "'":
+            in_str = not in_str
+            cur.append(ch)
+        elif ch == ";" and not in_str:
+            s = "".join(cur).strip()
+            if s:
+                stmts.append(s)
+            cur = []
+        else:
+            cur.append(ch)
+
+    for s in stmts:
         m = STEP_ENT_RE.match(s + ";")
         if m:
             eid = int(m.group(1))
@@ -710,6 +724,18 @@ def extract_step(text: str, source: str = "model.step") -> dict[str, Any]:
                 "type": m.group(2),
                 "args": m.group(3).strip(),
                 "refs": [int(x) for x in STEP_REF_RE.findall(m.group(3))],
+            })
+            continue
+        mc = STEP_COMPLEX_RE.match(s + ";")
+        if mc:
+            eid = int(mc.group(1))
+            ids.add(eid)
+            raw_body = mc.group(2).strip()
+            entities.append({
+                "id": eid,
+                "type": "__COMPLEX__",
+                "args": raw_body,
+                "refs": [int(x) for x in STEP_REF_RE.findall(raw_body)],
             })
 
     dangling = [
@@ -735,7 +761,10 @@ def emit_step(ir: dict[str, Any]) -> str:
         lines.append(hdr)
     lines.extend(["ENDSEC;", "DATA;"])
     for e in ir.get("entities", []):
-        lines.append(f"#{e['id']}={e['type']}({e['args']});")
+        if e["type"] == "__COMPLEX__":
+            lines.append(f"#{e['id']}={e['args']};")
+        else:
+            lines.append(f"#{e['id']}={e['type']}({e['args']});")
     lines.extend(["ENDSEC;", "END-ISO-10303-21;", ""])
     return "\n".join(lines)
 

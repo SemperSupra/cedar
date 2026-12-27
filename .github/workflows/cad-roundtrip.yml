@@ -201,10 +201,16 @@ jobs:
           import os, FreeCAD, Part
           step_p = os.environ["FC_STEP_RT"]
           iges_p = os.environ["FC_IGES_RT"]
-          s = Part.Shape(); s.read(step_p)
-          g = Part.Shape(); g.read(iges_p)
-          print(f"FC_STEP_VOL={s.Volume:.4f}|VALID={s.isValid()}|SOLIDS={len(s.Solids)}")
-          print(f"FC_IGES_VALID={g.isValid()}|FACES={len(g.Faces)}")
+          try:
+              s = Part.Shape(); s.read(step_p)
+              print(f"FC_STEP_VOL={s.Volume:.4f}|VALID={s.isValid()}|SOLIDS={len(s.Solids)}")
+          except Exception as exc:
+              print(f"FC_STEP_ERR={exc}")
+          try:
+              g = Part.Shape(); g.read(iges_p)
+              print(f"FC_IGES_VALID={g.isValid()}|FACES={len(g.Faces)}")
+          except Exception as exc:
+              print(f"FC_IGES_ERR={exc}")
           """
 
           results = []
