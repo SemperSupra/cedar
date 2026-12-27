@@ -268,29 +268,39 @@ def emit_dxf(ir: dict[str, Any]) -> str:
     p(0, "ENDSEC")
 
     p(0, "SECTION"); p(2, "ENTITIES")
-    for ent in ir.get("entities", []):
+    for idx, ent in enumerate(ir.get("entities", []), start=1):
         et = ent["type"]
         p(0, et)
+        p(5, f"{0x100 + idx:X}")
+        p(100, "AcDbEntity")
         p(8, ent.get("layer", "0"))
         if "color" in ent:
             p(62, ent["color"])
         if et == "LINE":
+            p(100, "AcDbLine")
             p(10, ent["x1"]); p(20, ent["y1"]); p(30, ent.get("z1", 0.0))
             p(11, ent["x2"]); p(21, ent["y2"]); p(31, ent.get("z2", 0.0))
         elif et == "CIRCLE":
+            p(100, "AcDbCircle")
             p(10, ent["cx"]); p(20, ent["cy"]); p(30, ent.get("cz", 0.0)); p(40, ent["r"])
         elif et == "ARC":
+            p(100, "AcDbCircle")
             p(10, ent["cx"]); p(20, ent["cy"]); p(30, ent.get("cz", 0.0)); p(40, ent["r"])
+            p(100, "AcDbArc")
             p(50, ent["startAngle"]); p(51, ent["endAngle"])
         elif et == "LWPOLYLINE":
             pts = ent.get("points", [])
+            p(100, "AcDbPolyline")
             p(90, len(pts)); p(70, 1 if ent.get("closed") else 0)
             for x, y in pts:
                 p(10, x); p(20, y)
         elif et == "POINT":
+            p(100, "AcDbPoint")
             p(10, ent["x"]); p(20, ent["y"]); p(30, ent.get("z", 0.0))
         elif et == "TEXT":
+            p(100, "AcDbText")
             p(10, ent["x"]); p(20, ent["y"]); p(40, ent.get("height", 2.5)); p(1, ent.get("text", ""))
+            p(100, "AcDbText")
         elif "raw_codes" in ent:
             for c, v in ent["raw_codes"]:
                 p(c, v)
