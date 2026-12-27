@@ -99,7 +99,7 @@ try:
         cmd(["codesign","--force","--sign","-",str(app)])
         cmd(["codesign","--verify","--strict",str(app)])
         receipt["controls"]["native_app_built"] = {"binary_sha256":hashlib.sha256((app/"Witness").read_bytes()).hexdigest(),"architecture":arch}
-        devices = json.loads(sim("list","devices","available","-j",retain=False).stdout)["devices"]
+        devices = json.loads(sim("list","devices","available","-j",retain=False,timeout=180).stdout)["devices"]
         candidates = []
         for runtime, entries in devices.items():
             if ".iOS-" not in runtime: continue
@@ -110,10 +110,10 @@ try:
             raise RuntimeError("No compatible available iPhone simulator configuration")
         _, runtime, dtype = sorted(candidates, reverse=True)[0]
         receipt["host"].update(ios_runtime=runtime,device_type=dtype)
-        device = sim("create","Cedar-Synthetic-E2",dtype,runtime).stdout.strip()
+        device = sim("create","Cedar-Synthetic-E2",dtype,runtime,timeout=120).stdout.strip()
         if not re.fullmatch(r"[0-9A-Fa-f-]{36}",device):
             raise RuntimeError("Invalid simulator identity")
-        sim("boot",device,timeout=60)
+        sim("boot",device,timeout=90)
         sim("bootstatus",device,"-b",timeout=240)
         state = json.loads(sim("list","devices","-j",retain=False).stdout)["devices"]
         if not any(d.get("udid")==device and d.get("state")=="Booted" for ds in state.values() for d in ds):
