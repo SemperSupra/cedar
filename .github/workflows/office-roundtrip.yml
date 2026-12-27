@@ -1,0 +1,184 @@
+name: Office Legacy-Binary + cedar.figure.v1 Round-Trip
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tools/office/**"
+      - ".github/workflows/office-roundtrip.yml"
+  push:
+    branches:
+      - "main"
+      - "feature/issue-*-office-roundtrip*"
+    paths:
+      - "tools/office/**"
+      - ".github/workflows/office-roundtrip.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  office-legacy-roundtrip:
+    name: LibreOffice + python-docx/openpyxl/python-pptx + olefile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install LibreOffice headless + Python Office libraries
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            libreoffice-writer libreoffice-calc libreoffice-impress
+          pip install --quiet python-docx openpyxl python-pptx olefile ezdxf
+      - name: Run zero-dependency selftests
+        run: |
+          python tools/office/inspect_office_binary.py --selftest > inspect-selftest.json
+          python tools/office/validate_ooxml_opc.py --selftest > opc-selftest.json
+          python tools/office/validate_mspdi.py --selftest > mspdi-selftest.json
+          python tools/office/emit_figure_native.py --selftest > figure-selftest.json
+      - name: Content-level legacy binary round-trips (.docx<->.doc, .xlsx<->.xls, .pptx<->.ppt) + cedar.figure.v1
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys, tempfile
+          import docx, openpyxl, pptx, olefile, ezdxf
+
+          sys.path.insert(0, os.path.abspath("tools/office"))
+          import inspect_office_binary as bin_insp
+          import validate_ooxml_opc as opc
+          import extract_office_theme_ir as theme_ir
+          import emit_figure_native as fig
+
+          def lo_convert(src: str, fmt: str, out_dir: str) -> str:
+              subprocess.run(
+                  ["soffice", "--headless", "--convert-to", fmt, "--outdir", out_dir, src],
+                  check=True, capture_output=True, text=True,
+              )
+              stem = os.path.splitext(os.path.basename(src))[0]
+              out_p = os.path.join(out_dir, f"{stem}.{fmt}")
+              assert os.path.isfile(out_p), f"Missing converted file: {out_p}"
+              return out_p
+
+          results = []
+          with tempfile.TemporaryDirectory(prefix="office-gha-") as td:
+              # 1. Word: .docx -> .doc -> .docx
+              d_in = os.path.join(td, "sample.docx")
+              d = docx.Document()
+              d.add_heading("Cedar Office Codec", level=1)
+              d.add_paragraph("Round-trip payload alpha.")
+              tbl = d.add_table(rows=2, cols=2)
+              tbl.cell(0, 0).text = "Key"; tbl.cell(0, 1).text = "Val"
+              tbl.cell(1, 0).text = "Mode"; tbl.cell(1, 1).text = "Headless"
+              d.save(d_in)
+              d_doc = lo_convert(d_in, "doc", td)
+              d_rt = lo_convert(d_doc, "docx", os.path.join(td, "rt_doc"))
+              with open(d_doc, "rb") as f:
+                  d_bin = bin_insp.inspect_bytes(f.read(), "sample.doc")
+              with olefile.OleFileIO(d_doc) as ole:
+                  ole_ok = ole.exists("WordDocument")
+              d2 = docx.Document(d_rt)
+              txt = "\n".join(p.text for p in d2.paragraphs)
+              t_ok = len(d2.tables) == 1 and d2.tables[0].cell(1, 1).text == "Headless"
+              d_theme = theme_ir.extract_theme_ir(d_in)
+              results.append({
+                  "case": "docx->doc->docx",
+                  "ok": bool(d_bin["ok"] and d_bin["family"] == "word_97_2003" and ole_ok and "Round-trip payload alpha." in txt and t_ok and opc.validate_ooxml_file(d_rt)["ok"]),
+                  "family": d_bin.get("family"),
+                  "ole_worddoc": ole_ok,
+                  "table_parity": t_ok,
+                  "theme_colors": d_theme.get("color_count", 0),
+              })
+
+              # 2. Excel: .xlsx -> .xls -> .xlsx
+              x_in = os.path.join(td, "sample.xlsx")
+              wb = openpyxl.Workbook()
+              ws = wb.active
+              ws.title = "Metrics"
+              ws["A1"] = "Item"; ws["B1"] = "Value"
+              ws["A2"] = "Alpha"; ws["B2"] = 10
+              ws["A3"] = "Beta"; ws["B3"] = 25
+              ws["A4"] = "Total"; ws["B4"] = "=SUM(B2:B3)"
+              wb.save(x_in)
+              x_xls = lo_convert(x_in, "xls", td)
+              x_rt = lo_convert(x_xls, "xlsx", os.path.join(td, "rt_xls"))
+              with open(x_xls, "rb") as f:
+                  x_bin = bin_insp.inspect_bytes(f.read(), "sample.xls")
+              with olefile.OleFileIO(x_xls) as ole:
+                  ole_x_ok = ole.exists("Workbook")
+              wb2 = openpyxl.load_workbook(x_rt, data_only=False)
+              ws2 = wb2["Metrics"]
+              f_ok = ws2["B4"].value == "=SUM(B2:B3)" and ws2["B2"].value == 10 and ws2["B3"].value == 25
+              results.append({
+                  "case": "xlsx->xls->xlsx",
+                  "ok": bool(x_bin["ok"] and x_bin["family"] == "excel_biff" and ole_x_ok and f_ok and opc.validate_ooxml_file(x_rt)["ok"]),
+                  "family": x_bin.get("family"),
+                  "ole_workbook": ole_x_ok,
+                  "formula_parity": f_ok,
+              })
+
+              # 3. PowerPoint: .pptx -> .ppt -> .pptx
+              p_in = os.path.join(td, "sample.pptx")
+              prs = pptx.Presentation()
+              sl = prs.slides.add_slide(prs.slide_layouts[0])
+              sl.shapes.title.text = "Cedar Deck"
+              sl.placeholders[1].text = "Native round-trip"
+              prs.save(p_in)
+              p_ppt = lo_convert(p_in, "ppt", td)
+              p_rt = lo_convert(p_ppt, "pptx", os.path.join(td, "rt_ppt"))
+              with open(p_ppt, "rb") as f:
+                  p_bin = bin_insp.inspect_bytes(f.read(), "sample.ppt")
+              with olefile.OleFileIO(p_ppt) as ole:
+                  ole_p_ok = ole.exists("PowerPoint Document")
+              prs2 = pptx.Presentation(p_rt)
+              s_texts = [sh.text for sh in prs2.slides[0].shapes if sh.has_text_frame]
+              p_ok = "Cedar Deck" in s_texts and "Native round-trip" in s_texts
+              results.append({
+                  "case": "pptx->ppt->pptx",
+                  "ok": bool(p_bin["ok"] and p_bin["family"] == "powerpoint_97_2003" and ole_p_ok and p_ok and opc.validate_ooxml_file(p_rt)["ok"]),
+                  "family": p_bin.get("family"),
+                  "ole_pptdoc": ole_p_ok,
+                  "slide_text_parity": p_ok,
+              })
+
+              # 4. Direct cedar.figure.v1 -> native PPTX (python-pptx reload) + native DXF (ezdxf audit)
+              fig_pptx = os.path.join(td, "figure.pptx")
+              fig_dxf = os.path.join(td, "figure.dxf")
+              with open(fig_pptx, "wb") as f: f.write(fig.emit_pptx_bytes(fig.SAMPLE_IR))
+              with open(fig_dxf, "wb") as f: f.write(fig.emit_dxf_bytes(fig.SAMPLE_IR))
+              fprs = pptx.Presentation(fig_pptx)
+              f_shapes = len(fprs.slides[0].shapes)
+              f_texts = [sh.text for sh in fprs.slides[0].shapes if sh.has_text_frame]
+              fdxf = ezdxf.readfile(fig_dxf)
+              faudit = fdxf.audit()
+              results.append({
+                  "case": "cedar.figure.v1->pptx(python-pptx)",
+                  "ok": f_shapes == 5 and "Typed IR/DSL" in f_texts and "Native Emitter" in f_texts,
+                  "shapes": f_shapes,
+                  "texts": f_texts,
+              })
+              results.append({
+                  "case": "cedar.figure.v1->dxf(ezdxf)",
+                  "ok": len(list(fdxf.modelspace())) == 8 and len(faudit.errors) == 0,
+                  "entities": len(list(fdxf.modelspace())),
+                  "audit_errors": len(faudit.errors),
+              })
+
+          out = {"ok": all(r["ok"] for r in results), "results": results}
+          with open("office-roundtrip-receipt.json", "w", encoding="utf-8") as f:
+              json.dump(out, f, indent=2)
+          print(json.dumps(out, indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+              sf.write("### Office Legacy-Binary + cedar.figure.v1 Receipt\n```json\n" + json.dumps(out, indent=2) + "\n```\n")
+          sys.exit(0 if out["ok"] else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: office-roundtrip-receipt
+          path: |
+            inspect-selftest.json
+            opc-selftest.json
+            mspdi-selftest.json
+            figure-selftest.json
+            office-roundtrip-receipt.json
