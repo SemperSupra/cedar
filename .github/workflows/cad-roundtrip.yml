@@ -177,7 +177,7 @@ jobs:
         shell: bash -el {0}
         run: |
           python - <<'PY'
-          import json, os, shutil, subprocess, sys, tempfile
+          import json, os, shutil, subprocess, sys, tempfile, textwrap
 
           sys.path.insert(0, os.path.abspath("tools/cad"))
           import roundtrip_cad_ir as cad
@@ -187,7 +187,7 @@ jobs:
               print("ERROR: freecadcmd missing in conda-forge environment")
               sys.exit(1)
 
-          fc_export = r"""
+          fc_export = textwrap.dedent("""\
           import os, FreeCAD, Part
           step_p = os.environ["FC_STEP_IN"]
           iges_p = os.environ["FC_IGES_IN"]
@@ -196,8 +196,8 @@ jobs:
           box.exportIges(iges_p)
           print("FC_VERSION=" + ".".join(FreeCAD.Version()[:3]))
           print("FC_EXPORT_VOL=" + str(round(box.Volume, 4)))
-          """
-          fc_import = r"""
+          """)
+          fc_import = textwrap.dedent("""\
           import os, FreeCAD, Part
           step_p = os.environ["FC_STEP_RT"]
           iges_p = os.environ["FC_IGES_RT"]
@@ -211,7 +211,7 @@ jobs:
               print(f"FC_IGES_VALID={g.isValid()}|FACES={len(g.Faces)}")
           except Exception as exc:
               print(f"FC_IGES_ERR={exc}")
-          """
+          """)
 
           results = []
           with tempfile.TemporaryDirectory(prefix="fc-gha-") as td:
@@ -240,8 +240,9 @@ jobs:
               p_iges = cad.verify_parity(ir_iges, cad.extract_any(iges_rt))
 
               i_out = subprocess.run([fc_bin, imp_s], capture_output=True, text=True, env=env, check=False)
-              print(e_out.stdout.strip())
-              print(i_out.stdout.strip())
+              print("IMPORT_RC:", i_out.returncode)
+              print("IMPORT_STDOUT:", i_out.stdout.strip())
+              print("IMPORT_STDERR:", i_out.stderr.strip())
               step_vol_ok = "FC_STEP_VOL=6000.0000" in i_out.stdout and "VALID=True" in i_out.stdout
               iges_ok = "FC_IGES_VALID=True" in i_out.stdout
               fc_ver = ""
