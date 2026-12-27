@@ -198,19 +198,23 @@ jobs:
           print("FC_EXPORT_VOL=" + str(round(box.Volume, 4)))
           """)
           fc_import = textwrap.dedent("""\
-          import os, FreeCAD, Part
+          import json, os, FreeCAD, Part
           step_p = os.environ["FC_STEP_RT"]
           iges_p = os.environ["FC_IGES_RT"]
+          out_p = os.environ["FC_RELOAD_JSON"]
+          res = {"version": ".".join(FreeCAD.Version()[:3])}
           try:
               s = Part.Shape(); s.read(step_p)
-              print(f"FC_STEP_VOL={s.Volume:.4f}|VALID={s.isValid()}|SOLIDS={len(s.Solids)}")
+              res["step"] = {"volume": round(float(s.Volume), 4), "valid": bool(s.isValid()), "solids": len(s.Solids)}
           except Exception as exc:
-              print(f"FC_STEP_ERR={exc}")
+              res["step"] = {"error": str(exc)}
           try:
               g = Part.Shape(); g.read(iges_p)
-              print(f"FC_IGES_VALID={g.isValid()}|FACES={len(g.Faces)}")
+              res["iges"] = {"valid": bool(g.isValid()), "faces": len(g.Faces)}
           except Exception as exc:
-              print(f"FC_IGES_ERR={exc}")
+              res["iges"] = {"error": str(exc)}
+          with open(out_p, "w", encoding="utf-8") as fh:
+              json.dump(res, fh)
           """)
 
           results = []
@@ -219,12 +223,13 @@ jobs:
               iges_in = os.path.join(td, "orig.iges")
               step_rt = os.path.join(td, "rt.step")
               iges_rt = os.path.join(td, "rt.iges")
+              reload_json = os.path.join(td, "reload.json")
               exp_s = os.path.join(td, "exp.py")
               imp_s = os.path.join(td, "imp.py")
               with open(exp_s, "w", encoding="utf-8") as f: f.write(fc_export)
               with open(imp_s, "w", encoding="utf-8") as f: f.write(fc_import)
 
-              env = dict(os.environ, FC_STEP_IN=step_in, FC_IGES_IN=iges_in, FC_STEP_RT=step_rt, FC_IGES_RT=iges_rt)
+              env = dict(os.environ, FC_STEP_IN=step_in, FC_IGES_IN=iges_in, FC_STEP_RT=step_rt, FC_IGES_RT=iges_rt, FC_RELOAD_JSON=reload_json)
               e_out = subprocess.run([fc_bin, exp_s], capture_output=True, text=True, env=env, check=False)
               if e_out.returncode != 0 or not os.path.isfile(step_in) or not os.path.isfile(iges_in):
                   print("FreeCAD export stdout:", e_out.stdout)
@@ -240,17 +245,19 @@ jobs:
               p_iges = cad.verify_parity(ir_iges, cad.extract_any(iges_rt))
 
               i_out = subprocess.run([fc_bin, imp_s], capture_output=True, text=True, env=env, check=False)
-              print("IMPORT_RC:", i_out.returncode)
-              print("IMPORT_STDOUT:", i_out.stdout.strip())
-              print("IMPORT_STDERR:", i_out.stderr.strip())
-              step_vol_ok = "FC_STEP_VOL=6000.0000" in i_out.stdout and "VALID=True" in i_out.stdout
-              iges_ok = "FC_IGES_VALID=True" in i_out.stdout
-              fc_ver = ""
-              for ln in e_out.stdout.splitlines():
-                  if ln.startswith("FC_VERSION="):
-                      fc_ver = ln.split("=", 1)[1].strip()
-              results.append({"engine": "freecad", "version": fc_ver, "case": "step->ir->step", "ok": bool(p_step["ok"] and step_vol_ok), "parity": p_step, "reload_vol_6000_valid": step_vol_ok})
-              results.append({"engine": "freecad", "version": fc_ver, "case": "iges->ir->iges", "ok": bool(p_iges["ok"] and iges_ok and i_out.returncode == 0), "parity": p_iges, "reload_valid": iges_ok})
+              reloaded = {}
+              if os.path.isfile(reload_json):
+                  with open(reload_json, "r", encoding="utf-8") as fh:
+                      reloaded = json.load(fh)
+              else:
+                  print("MISSING reload.json; IMPORT_RC:", i_out.returncode, "STDOUT:", i_out.stdout, "STDERR:", i_out.stderr)
+              fc_ver = reloaded.get("version", "")
+              s_info = reloaded.get("step", {})
+              g_info = reloaded.get("iges", {})
+              step_vol_ok = s_info.get("volume") == 6000.0 and s_info.get("valid") is True
+              iges_ok = g_info.get("valid") is True and g_info.get("faces", 0) == 6
+              results.append({"engine": "freecad", "version": fc_ver, "case": "step->ir->step", "ok": bool(p_step["ok"] and step_vol_ok), "parity": p_step, "reload": s_info})
+              results.append({"engine": "freecad", "version": fc_ver, "case": "iges->ir->iges", "ok": bool(p_iges["ok"] and iges_ok), "parity": p_iges, "reload": g_info})
 
           out = {"ok": all(r["ok"] for r in results), "results": results}
           with open("freecad-receipt.json", "w", encoding="utf-8") as f:
