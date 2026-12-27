@@ -1,10 +1,11 @@
-name: Native Android incarnation (synthetic)
+name: Native cross-embodiment transfer (synthetic iOS to Android)
 on:
   push:
-    branches: [rdte/android-incarnation-20261227]
-    paths: ['.github/workflows/android-incarnation-witness.yml', 'experiments/android-incarnation/**']
+    branches: [rdte/native-transfer-20261227]
+    paths: ['.github/workflows/android-incarnation-witness.yml', 'experiments/android-incarnation/native-transfer.sh']
 permissions:
   contents: read
+  actions: read
 jobs:
   emulator-fixture:
     if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public'
@@ -15,14 +16,26 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: experiments/android-incarnation
-      - name: Build native APK and exercise emulator process replacement
+      - name: Fetch exact prior iOS native export using read-only run token
         shell: bash
-        run: bash experiments/android-incarnation/native-android.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          curl --location --fail --silent --show-error --retry 2 --max-time 120 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            https://api.github.com/repos/SemperSupra/cedar/actions/artifacts/17955150139/zip \
+            -o "$RUNNER_TEMP/ios-export.zip"
+          echo "5d0f691df7390cedaf15579934b9a21db0b379e6227e1bd9b3dbc063e09bdabd  $RUNNER_TEMP/ios-export.zip" | sha256sum -c
+      - name: Import source state into clean Android sandbox and execute native lifecycle
+        shell: bash
+        run: bash experiments/android-incarnation/native-transfer.sh
       - name: Retain sanitized fixture and raw controls even on failure
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: android-native-incarnation-${{ github.run_attempt }}
+          name: mobile-x-native-transfer-${{ github.run_attempt }}
           path: evidence/
           if-no-files-found: warn
           retention-days: 7
