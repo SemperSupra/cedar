@@ -1,0 +1,35 @@
+name: Synthetic native host witness
+on:
+  push:
+    branches: [rdte/host-embodiment-witness-20261227]
+    paths: ['.github/workflows/host-embodiment-witness.yml', 'experiments/host-witness/**']
+permissions:
+  contents: read
+jobs:
+  witness:
+    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public'
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: experiments/host-witness
+      - name: Native host witness, no application/device admission
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python experiments/host-witness/host_witness.py evidence/host.json
+      - name: Retain evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: host-witness-${{ matrix.os }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
