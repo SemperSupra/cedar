@@ -1,0 +1,274 @@
+name: CAD Desktop Round-Trip Codec (cedar.cad.v1)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tools/cad/**"
+      - ".github/workflows/cad-roundtrip.yml"
+  push:
+    branches:
+      - "main"
+      - "feature/issue-*-cad-roundtrip*"
+    paths:
+      - "tools/cad/**"
+      - ".github/workflows/cad-roundtrip.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  stdlib-and-python-cad:
+    name: stdlib + ezdxf + trimesh round-trip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pure stdlib cedar.cad.v1 selftest
+        run: python tools/cad/roundtrip_cad_ir.py --selftest | tee stdlib-selftest.json
+      - name: Install ezdxf and trimesh
+        run: pip install --quiet ezdxf trimesh numpy
+      - name: Round-trip real ezdxf + trimesh geometries through cedar.cad.v1
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys, tempfile
+          import ezdxf, trimesh
+
+          sys.path.insert(0, os.path.abspath("tools/cad"))
+          import roundtrip_cad_ir as cad
+
+          results = []
+          with tempfile.TemporaryDirectory(prefix="cad-gha-") as td:
+              # 1. Real ezdxf R2010 DXF -> IR -> DXF -> ezdxf auditor
+              src_dxf = os.path.join(td, "orig.dxf")
+              rt_dxf = os.path.join(td, "rt.dxf")
+              doc = ezdxf.new("R2010")
+              doc.layers.add("WALLS", color=1)
+              msp = doc.modelspace()
+              msp.add_line((0, 0), (100, 0), dxfattribs={"layer": "WALLS"})
+              msp.add_circle((50, 50), 12.5, dxfattribs={"layer": "WALLS"})
+              msp.add_arc((20, 20), 10, 0, 90, dxfattribs={"layer": "WALLS"})
+              msp.add_lwpolyline([(0, 0), (10, 0), (5, 10)], close=True, dxfattribs={"layer": "WALLS"})
+              msp.add_text("CEDAR", height=3.0, dxfattribs={"layer": "WALLS", "insert": (5, 5)})
+              doc.saveas(src_dxf)
+
+              ir = cad.extract_any(src_dxf)
+              with open(rt_dxf, "wb") as f:
+                  f.write(cad.emit_any(ir, "dxf"))
+              reloaded = ezdxf.readfile(rt_dxf)
+              auditor = reloaded.audit()
+              ir2 = cad.extract_any(rt_dxf)
+              p = cad.verify_parity(ir, ir2)
+              results.append({
+                  "engine": "ezdxf",
+                  "version": ezdxf.__version__,
+                  "case": "ezdxf->ir->ezdxf",
+                  "audit_errors": len(auditor.errors),
+                  "reloaded_entities": len(list(reloaded.modelspace())),
+                  "ok": p["ok"] and len(auditor.errors) == 0,
+                  "parity": p,
+              })
+
+              # 2. Real trimesh box -> STL / STL-bin / OBJ / glTF -> IR -> trimesh
+              mesh = trimesh.creation.box(extents=[10.0, 20.0, 30.0])
+              src_stl = os.path.join(td, "box.stl")
+              mesh.export(src_stl, file_type="stl_ascii")
+              ir_m = cad.extract_any(src_stl)
+              for fmt, ext in (("stl", ".stl"), ("stl-bin", ".stl"), ("obj", ".obj"), ("gltf", ".gltf")):
+                  out_p = os.path.join(td, f"rt-{fmt}{ext}")
+                  with open(out_p, "wb") as f:
+                      f.write(cad.emit_any(ir_m, fmt))
+                  re_ir = cad.extract_any(out_p)
+                  re_mesh = trimesh.load(out_p, force="mesh")
+                  p = cad.verify_parity(ir_m, re_ir)
+                  vol_ok = abs(float(re_mesh.volume) - float(mesh.volume)) < 1e-2
+                  results.append({
+                      "engine": "trimesh",
+                      "version": trimesh.__version__,
+                      "case": f"box.stl->ir->{fmt}",
+                      "faces": int(len(re_mesh.faces)),
+                      "volume": round(float(re_mesh.volume), 4),
+                      "volume_ok": vol_ok,
+                      "ok": bool(p["ok"] and vol_ok),
+                      "parity": p,
+                  })
+
+          out = {"ok": all(r["ok"] for r in results), "results": results}
+          with open("python-cad-receipt.json", "w", encoding="utf-8") as f:
+              json.dump(out, f, indent=2)
+          print(json.dumps(out, indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+              sf.write("### ezdxf + trimesh Round-Trip\n```json\n" + json.dumps(out, indent=2) + "\n```\n")
+          sys.exit(0 if out["ok"] else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: python-cad-receipt
+          path: |
+            stdlib-selftest.json
+            python-cad-receipt.json
+
+  openscad-and-freecad:
+    name: OpenSCAD headless round-trip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install OpenSCAD headless
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openscad xvfb
+      - name: OpenSCAD CSG -> STL -> cedar.cad.v1 -> STL/OBJ/glTF round-trip
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys, tempfile
+
+          sys.path.insert(0, os.path.abspath("tools/cad"))
+          import roundtrip_cad_ir as cad
+
+          results = []
+          with tempfile.TemporaryDirectory(prefix="scad-gha-") as td:
+              scad_file = os.path.join(td, "part.scad")
+              stl_in = os.path.join(td, "part.stl")
+              with open(scad_file, "w", encoding="utf-8") as f:
+                  f.write("difference() { cube([20, 15, 10], center=true); cylinder(h=14, r=3, center=true, $fn=24); }\n")
+              subprocess.run(["openscad", "-o", stl_in, scad_file], check=True)
+              ir = cad.extract_any(stl_in)
+              for fmt, ext in (("stl", ".stl"), ("stl-bin", ".stl"), ("obj", ".obj"), ("gltf", ".gltf")):
+                  out_p = os.path.join(td, f"rt-{fmt}{ext}")
+                  with open(out_p, "wb") as f:
+                      f.write(cad.emit_any(ir, fmt))
+                  ir2 = cad.extract_any(out_p)
+                  p = cad.verify_parity(ir, ir2)
+                  results.append({"engine": "openscad", "case": f"scad.stl->ir->{fmt}", "ok": p["ok"], "parity": p})
+
+          out = {"ok": all(r["ok"] for r in results), "results": results}
+          with open("openscad-receipt.json", "w", encoding="utf-8") as f:
+              json.dump(out, f, indent=2)
+          print(json.dumps(out, indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+              sf.write("### OpenSCAD Round-Trip\n```json\n" + json.dumps(out, indent=2) + "\n```\n")
+          sys.exit(0 if out["ok"] else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openscad-receipt
+          path: openscad-receipt.json
+
+  freecad-brep:
+    name: FreeCAD B-Rep STEP & IGES round-trip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: fc
+          create-args: >-
+            -c conda-forge
+            python=3.11
+            freecad
+      - name: FreeCAD B-Rep STEP & IGES -> cedar.cad.v1 -> FreeCAD reload
+        shell: bash -el {0}
+        run: |
+          python - <<'PY'
+          import json, os, shutil, subprocess, sys, tempfile, textwrap
+
+          sys.path.insert(0, os.path.abspath("tools/cad"))
+          import roundtrip_cad_ir as cad
+
+          fc_bin = shutil.which("freecadcmd") or shutil.which("FreeCADCmd")
+          if not fc_bin:
+              print("ERROR: freecadcmd missing in conda-forge environment")
+              sys.exit(1)
+
+          fc_export = textwrap.dedent("""\
+          import os, FreeCAD, Part
+          step_p = os.environ["FC_STEP_IN"]
+          iges_p = os.environ["FC_IGES_IN"]
+          box = Part.makeBox(10, 20, 30)
+          box.exportStep(step_p)
+          box.exportIges(iges_p)
+          print("FC_VERSION=" + ".".join(FreeCAD.Version()[:3]))
+          print("FC_EXPORT_VOL=" + str(round(box.Volume, 4)))
+          """)
+          fc_import = textwrap.dedent("""\
+          import json, os, FreeCAD, Part
+          step_p = os.environ["FC_STEP_RT"]
+          iges_p = os.environ["FC_IGES_RT"]
+          out_p = os.environ["FC_RELOAD_JSON"]
+          res = {"version": ".".join(FreeCAD.Version()[:3])}
+          try:
+              s = Part.Shape(); s.read(step_p)
+              res["step"] = {"volume": round(float(s.Volume), 4), "valid": bool(s.isValid()), "solids": len(s.Solids)}
+          except Exception as exc:
+              res["step"] = {"error": str(exc)}
+          try:
+              g = Part.Shape(); g.read(iges_p)
+              res["iges"] = {"valid": bool(g.isValid()), "faces": len(g.Faces)}
+          except Exception as exc:
+              res["iges"] = {"error": str(exc)}
+          with open(out_p, "w", encoding="utf-8") as fh:
+              json.dump(res, fh)
+          """)
+
+          results = []
+          with tempfile.TemporaryDirectory(prefix="fc-gha-") as td:
+              step_in = os.path.join(td, "orig.step")
+              iges_in = os.path.join(td, "orig.iges")
+              step_rt = os.path.join(td, "rt.step")
+              iges_rt = os.path.join(td, "rt.iges")
+              reload_json = os.path.join(td, "reload.json")
+              exp_s = os.path.join(td, "exp.py")
+              imp_s = os.path.join(td, "imp.py")
+              with open(exp_s, "w", encoding="utf-8") as f: f.write(fc_export)
+              with open(imp_s, "w", encoding="utf-8") as f: f.write(fc_import)
+
+              env = dict(os.environ, FC_STEP_IN=step_in, FC_IGES_IN=iges_in, FC_STEP_RT=step_rt, FC_IGES_RT=iges_rt, FC_RELOAD_JSON=reload_json)
+              e_out = subprocess.run([fc_bin, exp_s], capture_output=True, text=True, env=env, check=False)
+              if e_out.returncode != 0 or not os.path.isfile(step_in) or not os.path.isfile(iges_in):
+                  print("FreeCAD export stdout:", e_out.stdout)
+                  print("FreeCAD export stderr:", e_out.stderr)
+                  sys.exit(1)
+
+              ir_step = cad.extract_any(step_in)
+              with open(step_rt, "wb") as f: f.write(cad.emit_any(ir_step, "step"))
+              p_step = cad.verify_parity(ir_step, cad.extract_any(step_rt))
+
+              ir_iges = cad.extract_any(iges_in)
+              with open(iges_rt, "wb") as f: f.write(cad.emit_any(ir_iges, "iges"))
+              p_iges = cad.verify_parity(ir_iges, cad.extract_any(iges_rt))
+
+              i_out = subprocess.run([fc_bin, "-c", f"exec(open({imp_s!r}).read())"], capture_output=True, text=True, env=env, check=False)
+              reloaded = {}
+              if os.path.isfile(reload_json):
+                  with open(reload_json, "r", encoding="utf-8") as fh:
+                      reloaded = json.load(fh)
+              else:
+                  print("MISSING reload.json; IMPORT_RC:", i_out.returncode, "STDOUT:", i_out.stdout, "STDERR:", i_out.stderr)
+              fc_ver = reloaded.get("version", "")
+              s_info = reloaded.get("step", {})
+              g_info = reloaded.get("iges", {})
+              step_vol_ok = s_info.get("volume") == 6000.0 and s_info.get("valid") is True
+              iges_ok = g_info.get("valid") is True and g_info.get("faces", 0) == 6
+              results.append({"engine": "freecad", "version": fc_ver, "case": "step->ir->step", "ok": bool(p_step["ok"] and step_vol_ok), "parity": p_step, "reload": s_info})
+              results.append({"engine": "freecad", "version": fc_ver, "case": "iges->ir->iges", "ok": bool(p_iges["ok"] and iges_ok), "parity": p_iges, "reload": g_info})
+
+          out = {"ok": all(r["ok"] for r in results), "results": results}
+          with open("freecad-receipt.json", "w", encoding="utf-8") as f:
+              json.dump(out, f, indent=2)
+          print(json.dumps(out, indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+              sf.write("### FreeCAD B-Rep Round-Trip\n```json\n" + json.dumps(out, indent=2) + "\n```\n")
+          sys.exit(0 if out["ok"] else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: freecad-receipt
+          path: freecad-receipt.json
