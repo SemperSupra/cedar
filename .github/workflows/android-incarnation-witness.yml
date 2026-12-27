@@ -1,0 +1,28 @@
+name: Native Android incarnation (synthetic)
+on:
+  push:
+    branches: [rdte/android-incarnation-20261227]
+    paths: ['.github/workflows/android-incarnation-witness.yml', 'experiments/android-incarnation/**']
+permissions:
+  contents: read
+jobs:
+  emulator-fixture:
+    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: experiments/android-incarnation
+      - name: Build native APK and exercise emulator process replacement
+        shell: bash
+        run: bash experiments/android-incarnation/native-android.sh
+      - name: Retain sanitized fixture and raw controls even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-native-incarnation-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
