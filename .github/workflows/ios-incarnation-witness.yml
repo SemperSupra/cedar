@@ -1,0 +1,31 @@
+name: Synthetic native iOS incarnation
+on:
+  push:
+    branches: [rdte/ios-incarnation-20261227]
+    paths: ['.github/workflows/ios-incarnation-witness.yml', 'experiments/ios-incarnation/**']
+permissions:
+  contents: read
+jobs:
+  ios:
+    if: github.repository == 'SemperSupra/cedar' && github.event.repository.visibility == 'public'
+    timeout-minutes: 12
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: experiments/ios-incarnation
+      - name: Native UIKit build and simulator lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 experiments/ios-incarnation/run.py evidence
+      - name: Retain evidence on failure or success
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ios-incarnation-witness
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
